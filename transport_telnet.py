@@ -249,7 +249,11 @@ class TelnetSession:
             silence_timeout = self.config.silence_timeout
 
         # 分页模式检测正则（华为、华三、思科等）
-        more_pattern = re.compile(r'-+\s*More\s*-+', re.IGNORECASE)
+        # 华为格式: "---- More ----" (ANSI光标码可能在连字符和空格之间)
+        # 兼容: ---- More ----, -- More --, ---more--- 等各种变体
+        more_pattern = re.compile(r'-{2,}\s*[Mm]ore\s*-{2,}', re.IGNORECASE)
+        # ANSI 转义码正则（来自 utils.py）
+        ansi_re = re.compile(r"\x1b\[[^@-~]*[@-~]|\x1b[()][AB012]|\x1b\[.*?[@-~]")
         pagination_key = self.config.pagination_key or " "
 
         start_time = time.time()
@@ -278,10 +282,11 @@ class TelnetSession:
                     bytes_received += len(data)
                     last_data_time = time.time()
 
-                    # 检测分页提示符，自动翻页
-                    decoded_chunk = data.decode("utf-8", errors="replace")
-                    if more_pattern.search(decoded_chunk):
-                        time.sleep(0.1)  # 稍等一下确保设备准备好接收
+                    # 检测分页提示符：华为格式为 "---- More ----" (带 ANSI 光标码)
+                    decoded_raw = data.decode("utf-8", errors="replace")
+                    decoded_clean = ansi_re.sub("", decoded_raw)  # 去除 ANSI 后再匹配
+                    if more_pattern.search(decoded_clean):
+                        time.sleep(0.1)
                         self._raw_send(pagination_key)
                         last_data_time = time.time()  # 重置静默计时器
                         continue
