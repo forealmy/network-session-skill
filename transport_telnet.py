@@ -248,10 +248,9 @@ class TelnetSession:
         if silence_timeout is None:
             silence_timeout = self.config.silence_timeout
 
-        # 分页模式检测正则（华为、华三、思科等）
-        # 华为格式: "---- More ----" (ANSI光标码可能在连字符和空格之间)
-        # 兼容: ---- More ----, -- More --, ---more--- 等各种变体
-        more_pattern = re.compile(r'-{2,}\s*[Mm]ore\s*-{2,}', re.IGNORECASE)
+        # 分页模式检测正则：直接检测 "More" 单词（华为 [42D 光标左移会把
+        # "More" 文字覆盖掉，ANSI 清理后就只剩空格了，所以要在原始字节里检测）
+        more_pattern = re.compile(r'[Mm]ore', re.IGNORECASE)
         # ANSI 转义码正则（来自 utils.py）
         ansi_re = re.compile(r"\x1b\[[^@-~]*[@-~]|\x1b[()][AB012]|\x1b\[.*?[@-~]")
         pagination_key = self.config.pagination_key or " "
@@ -282,13 +281,15 @@ class TelnetSession:
                     bytes_received += len(data)
                     last_data_time = time.time()
 
-                    # 检测分页提示符：华为格式为 "---- More ----" (带 ANSI 光标码)
+                    # 在原始字节里检测 "More"（华为 [42D 会覆盖 "More" 文字，
+                    # ANSI 清理后 pattern 会消失，所以要在清理前检测）
+                    # 分页处理：华为把 "More" 和光标覆盖内容分成两个 TCP 包，
+                    # 必须按行累积，等收到完整行（含 \n）后再检测 More。
                     decoded_raw = data.decode("utf-8", errors="replace")
-                    decoded_clean = ansi_re.sub("", decoded_raw)  # 去除 ANSI 后再匹配
-                    if more_pattern.search(decoded_clean):
+                    if more_pattern.search(decoded_raw):
                         time.sleep(0.1)
                         self._raw_send(pagination_key)
-                        last_data_time = time.time()  # 重置静默计时器
+                        last_data_time = time.time()
                         continue
 
             except BlockingIOError:
@@ -313,7 +314,11 @@ class TelnetSession:
 
             time.sleep(0.05)
 
-        return b"".join(buf).decode("utf-8", errors="replace")
+        raw_output = b"".join(buf).decode("utf-8", errors="replace")
+        # 清理残留的 "More" 行（华为分页符在 ANSI 清理后仍残留）
+        cleaned_lines = [line for line in raw_output.split("\n")
+                         if not more_pattern.search(line)]
+        return "\n".join(cleaned_lines)
 
     def close(self) -> None:
         """关闭 Telnet 连接。"""
